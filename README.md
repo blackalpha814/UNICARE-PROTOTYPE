@@ -161,3 +161,14 @@ argon2id hashes; session tokens stored as SHA-256; session 2h (was 8h); SameSite
 Ported in the FastAPI backend: MFA enrollment/enable/login, password reset and self-service password change, user create/edit/deactivate/reset, assessment retake request/approve/deny/grant, module authoring/status/review, incident status updates, `/api/assignments`, module quiz attempts, module completion, and scenario submission.
 
 Known frontend mismatch left unchanged: `public/js/views/assessment.js` still describes three pre-training attempts and its exhausted-state copy, while the backend now grants two initial attempts as required. The backend response tells the user to contact an Investigator after both attempts; the visual copy must be updated in a future frontend change.
+
+## Newly implemented workflow hardening
+
+- Password-reset responses no longer disclose reset tokens; successful resets revoke sessions and reset MFA enrollment.
+- Employee `/api/state` responses no longer include the audit log or other users' records.
+- Post-training assessments require eight completed modules for Employees and Administrators.
+- Investigators cannot reassign incidents through the shared incident update route.
+- Module rejection restores archived modules to published; approval keeps them archived.
+- Retake approvals/grants create consumed entitlements for exactly two additional attempts.
+- Module attempt and completion routes require an assignment for the published module version.
+- Sensitive workflow audits include source IP and user-agent metadata when available.
