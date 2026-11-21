@@ -11,8 +11,8 @@ def migrate():
         c.execute("CREATE TABLE IF NOT EXISTS schema_log (version VARCHAR(64) PRIMARY KEY, applied_at DATETIME DEFAULT NOW())")
         for f in sorted((HERE / "migrations").glob("*.sql")):
             c.execute("SELECT 1 FROM schema_log WHERE version=%s", (f.name,))
-            if c.fetchone() or f.name.startswith("001") and _has(c, "users"):
-                c.execute("INSERT IGNORE INTO schema_log (version) VALUES (%s)", (f.name,)); continue
+            if c.fetchone():
+                continue
             for stmt in filter(str.strip, f.read_text().split(";\n")):
                 c.execute(stmt)
             c.execute("INSERT INTO schema_log (version) VALUES (%s)", (f.name,)); print("applied", f.name)

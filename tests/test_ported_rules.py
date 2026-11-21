@@ -62,3 +62,29 @@ def test_module_input_validation():
     assert validate_module_body(valid)[0] == "A valid module"
     with pytest.raises(Exception):
         validate_module_body({**valid, "risk": "Critical"})
+
+
+def test_module_review_state_machine():
+    from backend.app import valid_module_review_transition
+
+    assert valid_module_review_transition("archived", "approved")
+    assert valid_module_review_transition("archived", "rejected")
+    assert not valid_module_review_transition("published", "approved")
+    assert not valid_module_review_transition("draft", "rejected")
+
+
+def test_investigator_cannot_reassign_incident():
+    from backend.app import valid_incident_reassignment
+
+    assert valid_incident_reassignment("Incident Investigator", True, "inv-1", "inv-1")
+    assert not valid_incident_reassignment("Incident Investigator", True, "inv-1", "inv-2")
+    assert not valid_incident_reassignment("Incident Investigator", True, "inv-1", None)
+    assert valid_incident_reassignment("Administrator", True, "inv-1", "inv-2")
+    assert valid_incident_reassignment("Incident Investigator", False, "inv-1", None)
+
+
+def test_post_assessment_requires_eight_completed_modules():
+    from backend.app import post_assessment_allowed
+
+    assert not post_assessment_allowed(7)
+    assert post_assessment_allowed(8)

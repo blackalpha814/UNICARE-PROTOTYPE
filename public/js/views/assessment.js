@@ -23,7 +23,7 @@ export function renderAssessment() {
   const approvedRetake = mode === "pre" && Boolean(user.retakeRequests?.some((request) => request.assessment_id === "pre" && request.status === "approved" && (!latestAttempt || new Date(request.reviewed_at) > new Date(latestAttempt.attemptedAt))));
   const pendingRetake = mode === "pre" && Boolean(user.retakeRequests?.some((request) => request.assessment_id === "pre" && request.status === "pending"));
   const muted = mode === "pre" && attempts.length > 0 && !approvedRetake;
-  const exhausted = mode === "pre" && attempts.length >= 3 && attempts.slice(0, 3).every((attempt) => !attempt.passed);
+  const exhausted = mode === "pre" && attempts.length >= 2 && attempts.slice(0, 2).every((attempt) => !attempt.passed);
   const questions = state.data.assessmentQuestions || [];
   shell(`
     ${topbar(
@@ -37,8 +37,8 @@ export function renderAssessment() {
       </div>
       ${existing ? `<div class="notice good">Latest score: ${assessmentScore(existing)}%.</div>` : `<div class="notice">This ${mode}-training assessment has not been completed yet.</div>`}
       ${attempts.length ? `<div class="table-wrap"><table><thead><tr><th>Attempt</th><th>Score</th><th>Date</th><th>Result</th></tr></thead><tbody>${attempts.map((attempt) => `<tr><td>${attempt.attemptNumber}</td><td>${attempt.score}%</td><td>${escapeHtml(new Date(attempt.attemptedAt).toLocaleString())}</td><td>${attempt.passed ? "Passed" : "Failed"}</td></tr>`).join("")}</tbody></table></div>` : ""}
-      ${muted && exhausted ? '<div class="notice" role="status">You have exhausted all three scored attempts. The investigator will contact you about a physical assessment.</div>' : muted ? '<div class="notice" role="status">This assessment is muted until an investigator approves a retake.</div>' : ""}
-      ${muted && attempts.length < 3 && !pendingRetake ? '<button class="btn secondary" id="requestRetake" type="button">Request retake</button>' : ""}
+      ${muted && exhausted ? '<div class="notice" role="status">You have exhausted both initial scored attempts. Request or wait for an Investigator-approved retake.</div>' : muted ? '<div class="notice" role="status">This assessment is muted until an investigator approves a retake.</div>' : ""}
+      ${muted && attempts.length >= 2 && attempts.length < 4 && !pendingRetake ? '<button class="btn secondary" id="requestRetake" type="button">Request retake</button>' : ""}
       ${pendingRetake ? '<div class="notice" role="status">Your retake request is pending investigator review.</div>' : ""}
       ${questions.length ? "" : '<div class="notice" role="status">Assessment questions are not available right now. Please reload the page; if the problem continues, contact an administrator.</div>'}
       <form id="assessmentForm" ${muted ? "hidden" : ""}>
