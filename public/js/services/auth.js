@@ -20,7 +20,7 @@ export async function requestPasswordReset(event) {
     status.textContent = result.token ? `${result.message} Token: ${result.token}` : result.message;
     status.className = "notice good";
   } catch (error) {
-    status.textContent = "Unable to contact the authentication server. Please try again.";
+    status.textContent = error.message || "Unable to contact the authentication server. Please try again.";
     status.className = "notice";
   }
 }

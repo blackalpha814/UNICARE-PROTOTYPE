@@ -51,7 +51,7 @@ export function renderLogin(message = "", resetToken = new URLSearchParams(windo
               </form>`
             : `<form id="forgotPasswordForm" class="form-grid" style="display:none;margin-top:20px">
                 <h3>Reset your password</h3>
-                <p>Enter your account email to request a one-time reset link. Email delivery must be configured; otherwise contact an administrator for help.</p>
+                <p>Enter your account email to request a one-time reset link. The reset link will be sent to the configured recovery email.</p>
                 <div class="field"><label for="resetEmail">Account email</label><input id="resetEmail" name="resetEmail" type="email" autocomplete="email" required /></div>
                 <div class="button-row"><button class="btn" type="submit">Send reset link</button><button class="btn secondary" id="cancelResetButton" type="button">Back to login</button></div>
                 <div id="resetRequestStatus" role="status"></div>

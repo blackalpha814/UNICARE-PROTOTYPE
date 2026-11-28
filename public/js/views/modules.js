@@ -7,6 +7,7 @@ import { escapeHtml } from "../lib/escape.js";
 import { findModule, getPublishedModules, recordModuleQuiz } from "../services/modules.js";
 import { currentUserRecord, moduleProgress, moduleStatus } from "../services/progress.js";
 import { loadData } from "../services/store.js";
+import { api } from "../services/api.js";
 
 export function renderModules() {
   const user = currentUserRecord();
@@ -53,6 +54,16 @@ function renderModuleList(user) {
 
 function renderModuleDetail(user, module) {
   const hasQuiz = module.questions.length > 0;
+  const latestAttempt = [...(user.moduleResults || [])].reverse().find(
+    (result) => result.moduleId === module.id && result.version === module.version
+  );
+  const isComplete = moduleProgress(user, module.id) >= 100;
+  const canComplete = !hasQuiz || latestAttempt?.passed;
+  const completionControl = isComplete
+    ? '<span class="notice good" role="status">Module completed.</span>'
+    : canComplete
+      ? '<button class="btn success" id="completeModule" type="button">Mark module complete</button>'
+      : "";
   const objectives = module.objectives.length
     ? `<h3>Learning objectives</h3><ul class="lesson-list">${module.objectives.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul>`
     : "";
@@ -67,24 +78,49 @@ function renderModuleDetail(user, module) {
         Billing habit to keep: document who requested a change, how identity was verified, who approved it, and what system record was affected.
       </div>
       ${hasQuiz ? quizHtml(user, module) : ""}
+      <p id="moduleActionMessage" class="notice" role="status" aria-live="polite" hidden></p>
       <div class="button-row" style="margin-top:18px">
-        ${hasQuiz ? "" : '<button class="btn success" id="completeModule" type="button">Mark module complete</button>'}
+        ${completionControl}
         <button class="btn secondary" id="backModules" type="button">Back to modules</button>
       </div>
     </section>
   `);
 
-  // Modules without questions keep the original "mark complete" button.
-  document.getElementById("completeModule")?.addEventListener("click", () => {
-    fetch("/api/modules/complete", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ moduleId: module.id }) }).then(async (response) => { if (!response.ok) throw new Error("Unable to save module completion."); await loadData(); }).then(() => { state.activeModule = null; renderApp(); }).catch((error) => console.error(error));
+  document.getElementById("completeModule")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    const message = document.getElementById("moduleActionMessage");
+    button.disabled = true;
+    message.hidden = false;
+    message.textContent = "Saving module completion...";
+    try {
+      await api.post("/api/modules/complete", { moduleId: module.id });
+      await loadData();
+      state.activeModule = null;
+      renderApp();
+    } catch (error) {
+      message.textContent = error.message || "Unable to save module completion.";
+      button.disabled = false;
+    }
   });
-  document.getElementById("moduleQuiz")?.addEventListener("submit", (event) => {
+  document.getElementById("moduleQuiz")?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = new FormData(event.target);
     const answers = module.questions.map((_, index) => Number(form.get(`mq${index}`)));
     const result = recordModuleQuiz(user, module, answers);
     if (result.errors) return; // radios are required, so this is only a safety net
-    fetch("/api/modules/attempt", { method: "POST", headers: { "Content-Type": "application/json" }, credentials: "same-origin", body: JSON.stringify({ moduleId: module.id, answers }) }).then(async (response) => { if (!response.ok) throw new Error("Unable to save module assessment."); await loadData(); }).then(() => renderApp()).catch((error) => console.error(error));
+    const button = event.currentTarget.querySelector('button[type="submit"]');
+    const message = document.getElementById("moduleActionMessage");
+    button.disabled = true;
+    message.hidden = false;
+    message.textContent = "Submitting answers...";
+    try {
+      await api.post("/api/modules/attempt", { moduleId: module.id, answers });
+      await loadData();
+      renderApp();
+    } catch (error) {
+      message.textContent = error.message || "Unable to save module assessment.";
+      button.disabled = false;
+    }
   });
   document.getElementById("backModules").addEventListener("click", () => {
     state.activeModule = null;
@@ -97,7 +133,7 @@ function quizHtml(user, module) {
   let resultHtml = "";
   if (last) {
     const sameVersion = last.version === module.version;
-    resultHtml = `<div class="notice good">Latest result: ${last.correct}/${last.total} (${last.score}%) on version ${last.version}.${
+    resultHtml = `<div class="notice ${last.passed ? "good" : ""}">Latest result: ${last.score}% on version ${last.version}. ${last.passed ? "Passed." : "Not passed; score at least 80% to complete this module."}${
       sameVersion ? "" : " This module was updated after your attempt; retake it to see the new questions."
     }</div>`;
     if (sameVersion) {

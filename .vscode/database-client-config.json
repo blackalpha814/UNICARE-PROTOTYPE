@@ -1,0 +1,31 @@
+{
+  "$schema": "https://cdn.database-client.com/dbclient/schema.json",
+  "database": {
+    "connections": {
+      "unicare-xampp": {
+        "name": "UniCare XAMPP",
+        "dbType": "MariaDB",
+        "host": "127.0.0.1",
+        "port": 3306,
+        "user": "unicare",
+        "database": "unicare",
+        "useSSL": false,
+        "global": false,
+        "savePassword": "Never",
+        "readonly": false
+      },
+      "unicare-docker": {
+        "name": "UniCare Docker",
+        "dbType": "MariaDB",
+        "host": "127.0.0.1",
+        "port": 3307,
+        "user": "unicare",
+        "database": "unicare",
+        "useSSL": false,
+        "global": false,
+        "savePassword": "Never",
+        "readonly": false
+      }
+    }
+  }
+}

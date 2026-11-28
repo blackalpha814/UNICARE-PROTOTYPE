@@ -1,174 +1,146 @@
-# UniCare (FastAPI + MariaDB)
-Educational cybersecurity-awareness training for healthcare billing staff. Fictional data only.
+# UniCare Secure Billing Awareness Framework
 
-## Start and restore access to the application
+**UniCare** is a cybersecurity-awareness training prototype for healthcare
+billing teams. It provides short training modules, assessments, realistic
+decision scenarios, and incident-reporting workflows.
 
-Run commands from the project folder containing `compose.yaml`. In PowerShell, go there with:
+> **Prototype notice:** Use fictional data only. This project has not been
+> assessed or approved for handling real patient information or production
+> healthcare operations.
 
-```powershell
-cd C:\Users\Blackalpha\Downloads\unicare\unicare
+![UniCare sign-in page](docs/Screen%20shots/applications%20landing%20page.png)
+
+## Features
+
+- Role-based screens for Employees, Administrators, and Incident Investigators.
+- Eight seed training modules about billing-related security risks.
+- Pre- and post-training assessments, with server-side answer scoring.
+- Module quizzes and completion tracking; quiz modules require a score of at
+  least 80% to complete.
+- Three interactive billing decision scenarios.
+- Incident reporting and investigator workflow.
+- Module authoring, publishing, archiving, and review workflows.
+- Account management with a maximum of 60 registered accounts.
+- Session authentication, Argon2 password hashing, optional TOTP multi-factor
+  authentication, login throttling, and security headers.
+
+Employees complete the pre-training assessment before accessing modules.
+Completing eight modules unlocks the post-training assessment; completing three
+modules unlocks incident reporting. Published modules can be taken without a
+separate administrator assignment.
+
+## User roles
+
+| Role | Main capabilities |
+| --- | --- |
+| **Employee** | Complete assessments and published training, practice scenarios, track progress, report incidents, and manage account security. |
+| **Administrator** | Manage accounts, assign training, review system summaries, manage incident records, and manage module drafts/archiving. |
+| **Incident Investigator** | Manage and publish training content, review retake requests, review compliance information, and update assigned incidents. |
+
+## Technology
+
+- **Frontend:** HTML, CSS, and vanilla JavaScript ES modules.
+- **Backend:** Python 3.12, FastAPI, and Uvicorn.
+- **Database:** MariaDB 11.4 (or a compatible MySQL/MariaDB server).
+- **Deployment:** Docker and Docker Compose.
+
+The browser is served by FastAPI and communicates with it through same-origin
+`/api/*` requests. The browser does not connect directly to the database.
+MariaDB is the source of truth for accounts, assessments, module results, and
+incident records.
+
+## Run locally
+
+The recommended development setup uses Docker Compose with a local MariaDB
+container. You need Docker with the Compose plugin. Create a private `.env`
+from `.env.example`, set unique strong values for `DB_PASSWORD`,
+`DB_ROOT_PASSWORD`, and `UNICARE_ADMIN_PASSWORD`, and set the Administrator
+account values before starting the project. Compose refuses to start if a
+required password is blank. Operating-system-specific
+environment setup, XAMPP, direct Python runs, database clients, and
+troubleshooting instructions are in
+[`Configurations .md`](<Configurations .md>).
+
+Start the application and database with:
+
+```sh
+docker compose up --build
 ```
 
-Choose **one** database mode. Both options serve UniCare at http://localhost:8000. Keep Docker Desktop open while using either option.
+Open <http://localhost:8000>. The app applies migrations and seeds the
+configured Administrator and training modules at startup. Stop with `Ctrl+C`
+or `docker compose down`; the latter retains the database volume. Removing the
+database volume also deletes its data.
 
-### Option A: XAMPP MySQL
+The Docker MariaDB and XAMPP modes use separate databases and do not share
+records.
 
-Use this mode if you want the app connected to XAMPP's database and want to view its records in phpMyAdmin.
+## Tests
 
-1. Start **MySQL** in the XAMPP Control Panel; it must listen on port `3306`.
-2. Make sure the XAMPP MySQL server has the `unicare` database and a user matching `DB_USER` and `DB_PASSWORD` in `.env`.
-3. Start/rebuild the app container:
+Install the development dependencies and run the test suite:
 
-   ```powershell
-   docker compose -f compose.xampp.yaml up --build
-   ```
-
-4. Open http://localhost:8000. To stop the foreground process, press `Ctrl+C`; then remove its container with:
-
-   ```powershell
-   docker compose -f compose.xampp.yaml down
-   ```
-
-5. To start it in the background instead, use:
-
-   ```powershell
-   docker compose -f compose.xampp.yaml up --build --pull always -d
-   ```
-
-   Check status and app health with:
-
-   ```powershell
-   docker compose -f compose.xampp.yaml ps
-   Invoke-WebRequest -Uri http://localhost:8000/health -UseBasicParsing
-   ```
-
-   Stop the background container with `docker compose -f compose.xampp.yaml down`.
-
-### Option B: Docker MariaDB
-
-Use this mode if you want Compose to run both UniCare and its own MariaDB database. This database is separate from XAMPP.
-
-1. Start/rebuild both containers in the foreground:
-
-   ```powershell
-   docker compose up --build
-   ```
-
-   Or start them in the background and always pull service images first:
-
-   ```powershell
-   docker compose up --build --pull always -d
-   ```
-
-2. Open http://localhost:8000. Check container state and health with:
-
-   ```powershell
-   docker compose ps
-   Invoke-WebRequest -Uri http://localhost:8000/health -UseBasicParsing
-   ```
-
-   The health response should be `{"ok":true}`. Stop foreground mode with `Ctrl+C`; stop/remove the containers with:
-
-   ```powershell
-   docker compose down
-   ```
-
-   `docker compose down` retains the database volume. To also erase the database and all its records, use `docker compose down -v`.
-
-### If the application does not open
-
-The most common cause of losing access is that Docker Desktop or the UniCare containers were stopped. Docker Desktop must be running, and both containers must be healthy before opening the application.
-
-From the project folder, restore the Docker MariaDB stack:
-
-```powershell
-docker compose up --build --pull always -d
+```sh
+python -m pip install -r requirements-dev.txt
+python -m pytest tests
 ```
 
-Then check the containers and recent app logs:
+The tests cover security behavior, backend workflow rules, account registration,
+and training module quiz/completion endpoints. They do not replace end-to-end
+testing against a configured database and browser.
 
-```powershell
-docker compose ps
-docker compose logs --tail 100 app
-docker compose logs --tail 100 db
+## Deployment notes
+
+The Docker image runs database migrations and seed setup before starting
+Uvicorn. For a hosted deployment, provide a managed MySQL/MariaDB database and
+set the `DB_*` and `UNICARE_*` values through the hosting platform's secret
+environment-variable settings. Configure HTTPS and set `TRUST_PROXY=1` only
+when the app is behind a trusted reverse proxy that supplies correct forwarded
+headers. Set `FORWARDED_ALLOW_IPS` to the proxy's exact IP address(es) or
+CIDR(s); never use `*`. Do not deploy the example passwords or expose a
+development database as a public service.
+
+## Project layout
+
+```text
+backend/
+  app.py                 FastAPI routes, authentication, business rules, DB access
+  content.json           Assessment questions/answer keys and scenario content
+  manage.py              Database migration and seed commands
+  modules_seed.json      Initial training module content
+  migrations/            Ordered MariaDB/MySQL schema changes
+public/
+  index.html             Browser document shell
+  css/styles.css         Layout and visual styles
+  js/
+    main.js              Frontend startup and session check
+    core/                Application state, routing, and rendering
+    components/          Shared navigation shell and page heading
+    services/            API, authentication, modules, and progress helpers
+    views/               Login and role-specific application screens
+    data/                Browser-side reference content
+docs/                    Architecture, feature, workflow, and file guides
+tests/                   Python automated tests
+Dockerfile               Application image and container startup
+compose.yaml             App plus Docker-managed MariaDB
+compose.xampp.yaml       App connected to host XAMPP MySQL/MariaDB
 ```
 
-Verify the application:
+For a guided explanation of the landing page, frontend rendering flow, backend
+routes, and important code sections, see
+[`docs/FILES_EXPLAINED.md`](docs/FILES_EXPLAINED.md). The higher-level system
+overview is in [`docs/ARCHITECTURE.md`](docs/ARCHITURE.md).
 
-```powershell
-Invoke-WebRequest -Uri http://localhost:8000/health -UseBasicParsing
-```
+## Prototype limitations and publishing notes
 
-The response must contain `{"ok":true}`. Open http://localhost:8000 and sign in using `UNICARE_ADMIN_EMAIL` and `UNICARE_ADMIN_PASSWORD` from `.env`.
-
-For Docker MariaDB mode, `restart: unless-stopped` restores the containers after Docker Desktop restarts. Docker Desktop itself must be started after a complete operating-system shutdown or when it has been quit manually.
-
-For XAMPP mode, start XAMPP MySQL and verify it listens on port `3306`, then restore the app with:
-
-```powershell
-docker compose -f compose.xampp.yaml up --build --pull always -d
-```
-
-The app container must be running and publish host port `8000`.
-
-### Restore access with changed seed credentials
-
-Seeded accounts are configured by `UNICARE_ADMIN_*`, and startup now synchronizes the configured administrator name, email, role, password, and active state.
-
-After changing `UNICARE_ADMIN_EMAIL` or `UNICARE_ADMIN_PASSWORD` in `.env`, rebuild or recreate the app container so the new values are seeded:
-
-```powershell
-docker compose up --build --pull always -d
-```
-
-If login is locked after repeated failures, wait 15 minutes for the email-and-IP login window to expire. Then sign in with the values in `.env`.
-
-### Run without Docker
-
-Use this only when a local MySQL/MariaDB server is already running and `.env` has its connection settings.
-
-```powershell
-.\.venv\Scripts\Activate.ps1
-pip install -r requirements.txt
-Get-Content .env | ForEach-Object { if ($_ -match '^([^#=]+)=(.*)$') { Set-Item -Path "Env:$($matches[1])" -Value $matches[2] } }
-python -m backend.manage migrate
-python -m backend.manage seed
-python -m uvicorn backend.app:app --port 8000
-```
-
-Use `Ctrl+C` to stop the local server. Tests can run with `pytest tests`.
-
-## Docker database details
-
-For Option B, install and start Docker Desktop, then set non-default `DB_PASSWORD`, `DB_ROOT_PASSWORD`, and `UNICARE_ADMIN_PASSWORD` values in `.env`. Sign in with `UNICARE_ADMIN_EMAIL` and `UNICARE_ADMIN_PASSWORD` from `.env`.
-
-The Compose setup starts MariaDB, waits for its health check, then runs the idempotent migrations and seed before starting FastAPI. Database data is stored in the `unicare-db` named volume. Stop it with `Ctrl+C`; use `docker compose down` to remove the containers while keeping data, or `docker compose down -v` to remove the database volume as well.
-
-To connect to MariaDB from a local database extension, use host `127.0.0.1`, port `3307`, username `unicare`, password `DB_PASSWORD` from `.env`, and database `unicare`. The port is mapped to the container's internal port 3306 by Compose.
-
-## Deploy (Railway or any Docker host)
-Add a MariaDB/MySQL service, set the `DB_*` and `UNICARE_*` variables on the app service, set `TRUST_PROXY=1`, deploy the Dockerfile. Open the site over HTTPS and confirm in dev tools that the `unicare_session` cookie shows Secure + HttpOnly before the presentation.
-
-## Layout
-- `backend/app.py` routes, session auth, CSRF origin check, login lockout, security headers
-- `backend/manage.py` idempotent migrate/seed; `backend/migrations/` SQL; `backend/content.json` server-side answer keys
-- `public/` original frontend, unchanged
-
-## Security changes vs the Node version
-argon2id hashes; session tokens stored as SHA-256; session 2h (was 8h); SameSite=Strict; login lockout (5 failures / 15 min per email+IP); Origin check on every write; CSP, X-Frame-Options, nosniff; Secure cookie follows X-Forwarded-Proto when TRUST_PROXY=1.
-
-## Not yet ported from the Node server
-Ported in the FastAPI backend: MFA enrollment/enable/login, password reset and self-service password change, user create/edit/deactivate/reset, assessment retake request/approve/deny/grant, module authoring/status/review, incident status updates, `/api/assignments`, module quiz attempts, module completion, and scenario submission.
-
-Known frontend mismatch left unchanged: `public/js/views/assessment.js` still describes three pre-training attempts and its exhausted-state copy, while the backend now grants two initial attempts as required. The backend response tells the user to contact an Investigator after both attempts; the visual copy must be updated in a future frontend change.
-
-## Newly implemented workflow hardening
-
-- Password-reset responses no longer disclose reset tokens; successful resets revoke sessions and reset MFA enrollment.
-- Employee `/api/state` responses no longer include the audit log or other users' records.
-- Post-training assessments require eight completed modules for Employees and Administrators.
-- Investigators cannot reassign incidents through the shared incident update route.
-- Module rejection restores archived modules to published; approval keeps them archived.
-- Retake approvals/grants create consumed entitlements for exactly two additional attempts.
-- Module attempt and completion routes require an assignment for the published module version.
-- Sensitive workflow audits include source IP and user-agent metadata when available.
+- Password reset sends one-time links to `UNICARE_RECOVERY_EMAIL` through the
+  configured SMTP server. For Gmail, create an App Password and set it as
+  `UNICARE_SMTP_PASSWORD` in the local `.env`; do not commit that secret.
+- The 60-account limit applies to total registered accounts.
+- Local Compose defaults are for development. Configure strong secrets and a
+  trusted HTTPS deployment before exposing the app beyond a local machine.
+- Password reset responses do not disclose reset tokens. Configure
+  `UNICARE_PUBLIC_URL` to the app's HTTPS URL when deploying beyond localhost.
+- Do not commit `.env`, credentials, MFA keys, database dumps, or real personal
+  information. Review all files being staged before publishing the repository.
+- No `LICENSE` file is currently included. Add a license if you intend to grant
+  others permission to reuse or redistribute this project.

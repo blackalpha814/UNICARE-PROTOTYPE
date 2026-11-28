@@ -26,16 +26,17 @@ def seed():
         for p in ("ADMIN", "EMPLOYEE", "INVESTIGATOR"):
             e = lambda k: os.environ.get(f"UNICARE_{p}_{k}")
             if not (e("EMAIL") and e("PASSWORD")): continue
+            seed_id = f"seed-{p.lower()}"
+            c.execute("SELECT id FROM users WHERE email=%s", (e("EMAIL").lower(),))
+            existing = c.fetchone()
+            if existing and existing["id"] != seed_id:
+                continue
             c.execute("""INSERT INTO users (id,name,email,role,password_hash)
                         VALUES (%s,%s,%s,%s,%s)
                         ON DUPLICATE KEY UPDATE
                             name=VALUES(name),
-                            email=VALUES(email),
-                            role=VALUES(role),
-                            password_hash=VALUES(password_hash),
-                            is_active=TRUE,
-                            deactivated_at=NULL""",
-                      (f"seed-{p.lower()}", e("NAME") or p.title(), e("EMAIL").lower(), e("ROLE"), ph.hash(e("PASSWORD"))))
+                            role=VALUES(role)""",
+                      (seed_id, e("NAME") or p.title(), e("EMAIL").lower(), e("ROLE"), ph.hash(e("PASSWORD"))))
         for m in json.loads((HERE / "modules_seed.json").read_text()):
             body = {k: m.get(k, []) for k in ("objectives", "lessons", "questions")}
             c.execute("""INSERT IGNORE INTO training_modules (id,title,summary,risk,minutes,status,content_json,created_by,updated_by)

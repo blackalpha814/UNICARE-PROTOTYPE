@@ -64,7 +64,7 @@ export function renderAdmin() {
     </section>
     <section id="admin-add-user" class="panel" ${isUsersView ? "" : "hidden"} style="margin-top:16px">
       <h2>Add a user</h2>
-      <p>Create an account and assign the appropriate Unicare role. A unique user ID will be generated automatically and shown after saving.</p>
+      <p>Create an account and assign the appropriate Unicare role. A unique user ID will be generated automatically and shown after saving. The system supports up to 60 registered users.</p>
       ${userError ? `<div class="notice" role="alert">${escapeHtml(userError)}</div>` : ""}
       ${userNotice ? `<div class="notice good" role="status">${escapeHtml(userNotice)}</div>` : ""}
       <form id="userForm" class="form-grid">

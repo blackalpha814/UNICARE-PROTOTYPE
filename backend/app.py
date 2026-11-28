@@ -1,8 +1,10 @@
 """UniCare API (FastAPI + MariaDB). Same /api contract as the original Node server."""
-import base64, hashlib, hmac, json, os, secrets, struct, time
+import asyncio, base64, hashlib, hmac, ipaddress, json, logging, os, secrets, smtplib, ssl, struct, time
 from datetime import datetime, timedelta
 from contextlib import contextmanager
+from email.message import EmailMessage
 from pathlib import Path
+from urllib.parse import quote
 
 import pymysql, pymysql.cursors
 from argon2 import PasswordHasher
@@ -17,7 +19,11 @@ CONTENT = json.loads((ROOT / "backend/content.json").read_text())
 ENV = os.environ.get
 SESSION_HOURS = float(ENV("SESSION_HOURS", "2"))
 MAX_FAILS, LOCK_SECONDS = 5, 900
+MAX_REGISTERED_USERS = 60
+USER_CAPACITY_LOCK = "unicare_user_capacity"
+logger = logging.getLogger(__name__)
 ph = PasswordHasher()
+DUMMY_PASSWORD_HASH = ph.hash("unicare-dummy-password")
 ADMIN, EMP, INV = "Administrator", "Employee", "Incident Investigator"
 
 
@@ -41,9 +47,41 @@ def audit(c, actor, action, kind, ref=None, details=None, source_ip=None, user_a
                source_ip, str(user_agent or "")[:512] or None))
 
 
+def trusted_proxy_ips():
+    values = []
+    for name in ("TRUSTED_PROXY_IPS", "TRUST_PROXY_IPS", "FORWARDED_ALLOW_IPS"):
+        values.extend(v.strip() for v in ENV(name, "").split(",") if v.strip())
+    if ENV("TRUST_PROXY", "") != "1":
+        values.extend(v.strip() for v in ENV("TRUST_PROXY", "").split(",") if v.strip())
+    return values
+
+
 def request_audit_context(request):
-    ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-          or (request.client.host if request.client else None))
+    direct_ip = request.client.host if request.client else None
+    ip = direct_ip
+    trusted = False
+    if direct_ip:
+        try:
+            direct_address = ipaddress.ip_address(direct_ip)
+            for configured in trusted_proxy_ips():
+                try:
+                    if "/" in configured:
+                        trusted = direct_address in ipaddress.ip_network(configured, strict=False)
+                    else:
+                        trusted = direct_address == ipaddress.ip_address(configured)
+                except ValueError:
+                    continue
+                if trusted:
+                    break
+        except ValueError:
+            pass
+    if trusted:
+        forwarded = request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+        if forwarded:
+            try:
+                ip = str(ipaddress.ip_address(forwarded))
+            except ValueError:
+                ip = direct_ip
     return ip, request.headers.get("user-agent")
 
 
@@ -241,7 +279,7 @@ def health():
 async def login(request: Request, response: Response):
     body = await request.json()
     email, pw = str(body.get("email", "")).strip().lower(), str(body.get("password", ""))
-    ip = (request.headers.get("x-forwarded-for", "").split(",")[0] or request.client.host).strip()
+    ip, _ = request_audit_context(request)
     with db() as c:
         # Rate limit per email+IP: lock after MAX_FAILS failures inside the window.
         c.execute("""SELECT COUNT(*) n FROM login_attempts WHERE email=%s AND ip=%s AND succeeded=FALSE
@@ -251,7 +289,9 @@ async def login(request: Request, response: Response):
         c.execute("SELECT * FROM users WHERE email=%s AND is_active=TRUE", (email,))
         user, ok = c.fetchone(), False
         try:  # always hash-verify (dummy on unknown user) so timing doesn't reveal accounts
-            ok = bool(user) and ph.verify(user["password_hash"], pw)
+            password_hash = user["password_hash"] if user else DUMMY_PASSWORD_HASH
+            ph.verify(password_hash, pw)
+            ok = bool(user)
         except (VerifyMismatchError, Exception):
             ok = False
         c.execute("INSERT INTO login_attempts (email,ip,succeeded) VALUES (%s,%s,%s)", (email, ip, ok))
@@ -282,8 +322,49 @@ def logout(request: Request, response: Response):
     return {"loggedOut": True}
 
 
+def recovery_email_settings():
+    recovery_email = ENV("UNICARE_RECOVERY_EMAIL", "").strip()
+    smtp_user = ENV("UNICARE_SMTP_USER", "").strip()
+    smtp_password = ENV("UNICARE_SMTP_PASSWORD", "")
+    smtp_host = ENV("UNICARE_SMTP_HOST", "smtp.gmail.com").strip()
+    if not recovery_email or not smtp_user or not smtp_password or not smtp_host:
+        raise HTTPException(503, "Password recovery email is not configured.")
+
+    try:
+        smtp_port = int(ENV("UNICARE_SMTP_PORT", "587"))
+    except ValueError as exc:
+        raise HTTPException(503, "Password recovery email is not configured.") from exc
+    if not 1 <= smtp_port <= 65535:
+        raise HTTPException(503, "Password recovery email is not configured.")
+
+    public_url = ENV("UNICARE_PUBLIC_URL", "http://localhost:8000").strip().rstrip("/")
+    if not public_url.startswith(("https://", "http://")):
+        raise HTTPException(503, "Password recovery email is not configured.")
+    return recovery_email, smtp_host, smtp_port, smtp_user, smtp_password, public_url
+
+
+def send_password_recovery_email(account_email, token, settings):
+    recovery_email, smtp_host, smtp_port, smtp_user, smtp_password, public_url = settings
+    message = EmailMessage()
+    message["Subject"] = "UniCare password reset"
+    message["From"] = smtp_user
+    message["To"] = recovery_email
+    message.set_content(
+        f"A password reset was requested for {account_email}.\n\n"
+        f"Use this one-time link within 30 minutes:\n"
+        f"{public_url}/?reset={quote(token, safe='')}\n\n"
+        "If you did not request this, you can ignore this message."
+    )
+
+    with smtplib.SMTP(smtp_host, smtp_port, timeout=10) as server:
+        server.starttls(context=ssl.create_default_context())
+        server.login(smtp_user, smtp_password)
+        server.send_message(message)
+
+
 @app.post("/api/auth/password-reset-request")
 async def password_reset_request(request: Request):
+    mail_settings = recovery_email_settings()
     email = str((await request.json()).get("email", "")).strip().lower()
     ip, user_agent = request_audit_context(request)
     with db() as c:
@@ -302,7 +383,11 @@ async def password_reset_request(request: Request):
             c.execute("INSERT INTO password_reset_tokens (user_id,token_hash,expires_at) VALUES (%s,%s,DATE_ADD(NOW(3), INTERVAL 30 MINUTE))", (user["id"], hashlib.sha256(token.encode()).hexdigest()))
             audit(c, user["id"], "auth.password.reset.request", "user", user["id"],
                   source_ip=ip, user_agent=user_agent)
-    # Recovery delivery is intentionally unavailable in this deployment; no secret is disclosed.
+            try:
+                await asyncio.to_thread(send_password_recovery_email, email, token, mail_settings)
+            except (smtplib.SMTPException, OSError) as exc:
+                c.execute("UPDATE password_reset_tokens SET used_at=NOW(3) WHERE user_id=%s AND used_at IS NULL", (user["id"],))
+                logger.error("Password recovery email delivery failed: %s", exc)
     return {"message": "If the account exists, password recovery instructions will be handled by the configured recovery channel."}
 
 
@@ -313,12 +398,13 @@ async def password_reset(request: Request):
     if len(password) < 12:
         raise HTTPException(400, "The password must be at least 12 characters.")
     with db() as c:
-        c.execute("SELECT user_id FROM password_reset_tokens WHERE token_hash=%s AND used_at IS NULL AND expires_at>NOW(3)", (hashlib.sha256(token.encode()).hexdigest(),))
-        row = c.fetchone()
-        if not row:
+        token_hash = hashlib.sha256(token.encode()).hexdigest()
+        c.execute("UPDATE password_reset_tokens SET used_at=NOW(3) WHERE token_hash=%s AND used_at IS NULL AND expires_at>NOW(3)", (token_hash,))
+        if getattr(c, "rowcount", 1) != 1:
             raise HTTPException(400, "The reset token is invalid or expired.")
+        c.execute("SELECT user_id FROM password_reset_tokens WHERE token_hash=%s", (token_hash,))
+        row = c.fetchone()
         c.execute("UPDATE users SET password_hash=%s WHERE id=%s", (ph.hash(password), row["user_id"]))
-        c.execute("UPDATE password_reset_tokens SET used_at=NOW(3) WHERE token_hash=%s", (hashlib.sha256(token.encode()).hexdigest(),))
         c.execute("UPDATE sessions SET revoked_at=NOW(3) WHERE user_id=%s AND revoked_at IS NULL", (row["user_id"],))
         c.execute("UPDATE user_mfa SET enabled=FALSE,secret_ciphertext=NULL WHERE user_id=%s", (row["user_id"],))
         ip, user_agent = request_audit_context(request)
@@ -387,7 +473,9 @@ async def mfa_login(request: Request, response: Response):
                   source_ip=ip, user_agent=user_agent)
             raise HTTPException(401, "Invalid MFA code.")
         c.execute("INSERT INTO mfa_login_attempts (challenge_hash,succeeded) VALUES (%s,TRUE)", (challenge_hash,))
-        c.execute("UPDATE mfa_challenges SET used_at=NOW(3) WHERE challenge_hash=%s AND used_at IS NULL", (challenge_hash,))
+        c.execute("UPDATE mfa_challenges SET used_at=NOW(3) WHERE challenge_hash=%s AND used_at IS NULL AND expires_at>NOW(3)", (challenge_hash,))
+        if getattr(c, "rowcount", 1) != 1:
+            raise HTTPException(401, "Invalid MFA code.")
         token = issue_session(c, user["id"])
         ip, user_agent = request_audit_context(request)
         audit(c, user["id"], "auth.login", "user", user["id"], {"mfa": True}, ip, user_agent)
@@ -407,7 +495,10 @@ def state(user=Depends(current_user)):
         by_id = {u["id"]: u for u in users}
         if not staff:
             by_id[user["id"]] = {"id": user["id"], "name": user["name"], "email": user["email"],
-                                 "role": user["role"], "retakeRequests": []}
+                                 "role": user["role"], "assignments": [],
+                                 "assessments": {"pre": None, "post": None},
+                                 "assessmentAttempts": {"pre": [], "post": []},
+                                 "retakeRequests": [], "scenarioResults": []}
         c.execute("SELECT user_id,module_id,status,progress,due_at FROM training_assignments ORDER BY id")
         for assignment in c.fetchall():
             if assignment["user_id"] in by_id:
@@ -433,7 +524,13 @@ def state(user=Depends(current_user)):
                  "time": f'{m["minutes"]} min', "status": m["status"], "version": m["version"], "createdBy": m["created_by"],
                  "updatedBy": m["updated_by"], "createdAt": m["created_at"], "updatedAt": m["updated_at"],
                  "pending_deletion": bool(m.get("archived_at") and m["archived_at"] < datetime.now() - timedelta(days=30)),
-                 **{k: json_object(m["content_json"]).get(k, []) for k in ("objectives", "lessons", "questions")}}
+                 **(lambda content: {
+                     k: ([
+                         {key: value for key, value in question.items() if key != "answer"}
+                         for question in content.get("questions", [])
+                     ] if k == "questions" and user["role"] == EMP else content.get(k, []))
+                     for k in ("objectives", "lessons", "questions")
+                 })(json_object(m["content_json"]))}
                 for m in c.fetchall()]
         c.execute("SELECT module_id,status,progress FROM training_assignments WHERE user_id=%s", (user["id"],))
         asg = c.fetchall()
@@ -451,7 +548,11 @@ def state(user=Depends(current_user)):
             logs = c.fetchall()
         else:
             logs = []
-        c.execute("SELECT * FROM incident_events ORDER BY created_at DESC")
+        c.execute("""SELECT e.* FROM incident_events e
+                     JOIN incidents i ON i.id=e.incident_id
+                     WHERE i.reporter_id=%s OR %s=%s OR i.assigned_investigator=%s
+                     ORDER BY e.created_at DESC""",
+                  (user["id"], user["role"], ADMIN, user["id"]))
         incident_events = c.fetchall()
         c.execute("SELECT * FROM module_versions ORDER BY created_at DESC")
         module_versions = c.fetchall()
@@ -479,13 +580,23 @@ async def create_user(request: Request, actor=Depends(current_user)):
     name, email, role, password = validate_user_payload(await request.json())
     user_id = f"user-{secrets.token_hex(8)}"
     with db() as c:
-        c.execute("SELECT 1 FROM users WHERE email=%s", (email,))
-        if c.fetchone():
-            raise HTTPException(409, "A user with that email already exists.")
-        c.execute("INSERT INTO users (id,name,email,role,password_hash) VALUES (%s,%s,%s,%s,%s)",
-                  (user_id, name, email, role, ph.hash(password)))
-        ip, user_agent = request_audit_context(request)
-        audit(c, actor["id"], "user.create", "user", user_id, {"email": email, "role": role}, ip, user_agent)
+        c.execute("SELECT GET_LOCK(%s, 10) AS acquired", (USER_CAPACITY_LOCK,))
+        lock_result = c.fetchone()
+        if not lock_result or lock_result["acquired"] != 1:
+            raise HTTPException(503, "Unable to check user capacity right now. Please try again.")
+        try:
+            c.execute("SELECT 1 FROM users WHERE email=%s", (email,))
+            if c.fetchone():
+                raise HTTPException(409, "A user with that email already exists.")
+            c.execute("SELECT COUNT(*) AS user_count FROM users")
+            if c.fetchone()["user_count"] >= MAX_REGISTERED_USERS:
+                raise HTTPException(409, "The system supports up to 60 registered users.")
+            c.execute("INSERT INTO users (id,name,email,role,password_hash) VALUES (%s,%s,%s,%s,%s)",
+                      (user_id, name, email, role, ph.hash(password)))
+            ip, user_agent = request_audit_context(request)
+            audit(c, actor["id"], "user.create", "user", user_id, {"email": email, "role": role}, ip, user_agent)
+        finally:
+            c.execute("SELECT RELEASE_LOCK(%s)", (USER_CAPACITY_LOCK,))
     return {"id": user_id}
 
 
@@ -577,32 +688,41 @@ async def submit_assessment(request: Request, user=Depends(current_user)):
     if len(answers) != len(key) or any(a not in (0, 1, 2) for a in answers):
         raise HTTPException(400, "Every assessment question must be answered.")
     with db() as c:
-        c.execute("SELECT COUNT(*) n FROM assessment_attempts WHERE user_id=%s AND assessment_type=%s", (user["id"], kind))
-        n = c.fetchone()["n"]
-        if kind == "post":
-            c.execute("SELECT COUNT(DISTINCT module_id) n FROM training_assignments WHERE user_id=%s AND status='completed' AND progress>=100", (user["id"],))
-            if not post_assessment_allowed(c.fetchone()["n"]):
-                raise HTTPException(403, "Complete all eight training modules before the post-training assessment.")
-        if kind == "pre":
-            c.execute("""SELECT COUNT(*) n
-                         FROM retake_entitlements
-                         WHERE user_id=%s AND assessment_id='pre'""", (user["id"],))
-            entitlement_count = c.fetchone()["n"]
-            if not pre_attempt_allowed(n, entitlement_count):
-                raise HTTPException(409, "You have used both pre-training attempts. Contact an Investigator for training before a new set of attempts.")
-        score = round(sum(a == k for a, k in zip(answers, key)) / len(key) * 100)
-        c.execute("""INSERT INTO assessment_attempts (user_id,assessment_id,assessment_type,attempt_number,answers_json,score,passed,attempted_at)
-                     VALUES (%s,%s,%s,%s,%s,%s,%s,NOW(3))""", (user["id"], kind, kind, n + 1, json.dumps(answers), score, score >= 80))
-        if kind == "pre" and n >= 2:
-            c.execute("""SELECT id,attempts_remaining FROM retake_entitlements
-                         WHERE user_id=%s AND assessment_id='pre' AND attempts_remaining>0
-                         ORDER BY granted_at,id LIMIT 1""", (user["id"],))
-            entitlement = c.fetchone()
-            if entitlement:
-                c.execute("UPDATE retake_entitlements SET attempts_remaining=attempts_remaining-1 WHERE id=%s",
-                          (entitlement["id"],))
-        ip, user_agent = request_audit_context(request)
-        audit(c, user["id"], "assessment.submit", "assessment", kind, {"score": score}, ip, user_agent)
+        lock_name = f"unicare_assessment_{user['id']}_{kind}"[:64]
+        c.execute("SELECT GET_LOCK(%s, 10) AS acquired", (lock_name,))
+        lock_result = c.fetchone()
+        if not lock_result or lock_result["acquired"] != 1:
+            raise HTTPException(503, "Unable to submit the assessment right now. Please try again.")
+        try:
+            c.execute("SELECT COUNT(*) n FROM assessment_attempts WHERE user_id=%s AND assessment_type=%s", (user["id"], kind))
+            n = c.fetchone()["n"]
+            if kind == "post":
+                c.execute("SELECT COUNT(DISTINCT module_id) n FROM training_assignments WHERE user_id=%s AND status='completed' AND progress>=100", (user["id"],))
+                if not post_assessment_allowed(c.fetchone()["n"]):
+                    raise HTTPException(403, "Complete all eight training modules before the post-training assessment.")
+            if kind == "pre":
+                c.execute("""SELECT COUNT(*) n
+                             FROM retake_entitlements
+                             WHERE user_id=%s AND assessment_id='pre'""", (user["id"],))
+                entitlement_row = c.fetchone()
+                entitlement_count = entitlement_row["n"] if entitlement_row else 0
+                if not pre_attempt_allowed(n, entitlement_count):
+                    raise HTTPException(409, "You have used both pre-training attempts. Contact an Investigator for training before a new set of attempts.")
+            score = round(sum(a == k for a, k in zip(answers, key)) / len(key) * 100)
+            c.execute("""INSERT INTO assessment_attempts (user_id,assessment_id,assessment_type,attempt_number,answers_json,score,passed,attempted_at)
+                         VALUES (%s,%s,%s,%s,%s,%s,%s,NOW(3))""", (user["id"], kind, kind, n + 1, json.dumps(answers), score, score >= 80))
+            if kind == "pre" and n >= 2:
+                c.execute("""SELECT id,attempts_remaining FROM retake_entitlements
+                             WHERE user_id=%s AND assessment_id='pre' AND attempts_remaining>0
+                             ORDER BY granted_at,id LIMIT 1""", (user["id"],))
+                entitlement = c.fetchone()
+                if entitlement:
+                    c.execute("UPDATE retake_entitlements SET attempts_remaining=attempts_remaining-1 WHERE id=%s",
+                              (entitlement["id"],))
+            ip, user_agent = request_audit_context(request)
+            audit(c, user["id"], "assessment.submit", "assessment", kind, {"score": score}, ip, user_agent)
+        finally:
+            c.execute("SELECT RELEASE_LOCK(%s)", (lock_name,))
     return {"score": score, "attemptNumber": n + 1, "passed": score >= 80, "answers": answers}
 
 
@@ -670,10 +790,10 @@ async def grant_retake(request: Request, actor=Depends(current_user)):
         if not c.fetchone():
             raise HTTPException(404, "Employee not found.")
         c.execute("SELECT COUNT(*) n FROM assessment_attempts WHERE user_id=%s AND assessment_id='pre'", (user_id,))
-        attempt_count = c.fetchone()["n"]
+        attempt_count = c.fetchone()["n"] # pyright: ignore[reportOptionalSubscript]
         c.execute("SELECT COUNT(*) n FROM retake_entitlements WHERE user_id=%s AND assessment_id='pre'",
                   (user_id,))
-        entitlement_count = c.fetchone()["n"]
+        entitlement_count = c.fetchone()["n"] # type: ignore
         if attempt_count < 2 + (entitlement_count * 2):
             raise HTTPException(409, "The employee has not exhausted the current pre-training attempt set.")
         c.execute("""INSERT INTO retake_entitlements
@@ -720,11 +840,6 @@ async def submit_module_attempt(request: Request, user=Depends(current_user)):
         module = c.fetchone()
         if not module:
             raise HTTPException(404, "Module not found.")
-        c.execute("""SELECT 1 FROM training_assignments
-                     WHERE user_id=%s AND module_id=%s AND module_version=%s""",
-                  (user["id"], module_id, module["version"]))
-        if not c.fetchone():
-            raise HTTPException(403, "This module is not assigned to your account.")
         questions = json_object(module["content_json"]).get("questions", [])
         if not questions or len(answers) != len(questions) or any(answer not in (0, 1, 2) for answer in answers):
             raise HTTPException(400, "Answer every module question before submitting.")
@@ -903,7 +1018,6 @@ async def update_incident(request: Request, user=Depends(current_user)):
         if not valid_incident_reassignment(user["role"], "assignedInvestigator" in body,
                                            incident["assigned_investigator"], requested_assignment):
             raise HTTPException(403, "Only Administrators may reassign incidents.")
-            raise HTTPException(403, "Only Administrators may reassign incidents.")
         if not valid_incident_transition(incident["status"], status):
             raise HTTPException(409, "Invalid incident status transition.")
         if assigned:
@@ -928,11 +1042,6 @@ async def complete_module(request: Request, user=Depends(current_user)):
         m = c.fetchone()
         if not m:
             raise HTTPException(404, "Module not found.")
-        c.execute("""SELECT 1 FROM training_assignments
-                     WHERE user_id=%s AND module_id=%s AND module_version=%s""",
-                  (user["id"], mid, m["version"]))
-        if not c.fetchone():
-            raise HTTPException(403, "This module is not assigned to your account.")
         c.execute("SELECT content_json FROM training_modules WHERE id=%s", (mid,))
         content = json_object(c.fetchone()["content_json"])
         if content.get("questions"):

@@ -25,3 +25,64 @@ def test_secure_cookie_follows_proxy_header(monkeypatch):
 
 def test_scoring_key_matches_questions():
     assert len(A.CONTENT["answers"]) == len(A.CONTENT["questions"])
+
+def test_login_unknown_account_still_verifies_dummy_hash(monkeypatch):
+    class LoginCursor:
+        def __init__(self):
+            self.result = None
+            self.statements = []
+        def execute(self, query, params=()):
+            normalized = " ".join(query.split())
+            self.statements.append((normalized, params))
+            if "SELECT COUNT(*) n FROM login_attempts" in normalized:
+                self.result = {"n": 0}
+            else:
+                self.result = None
+        def fetchone(self):
+            result, self.result = self.result, None
+            return result
+
+    from contextlib import contextmanager
+    cursor = LoginCursor()
+    @contextmanager
+    def fake_db():
+        yield cursor
+    monkeypatch.setattr(A, "db", fake_db)
+    verified = {}
+    class DummyHasher:
+        def verify(self, hash_value, password):
+            verified["hash"] = hash_value
+            verified["password"] = password
+            raise A.VerifyMismatchError
+    monkeypatch.setattr(A, "ph", DummyHasher())
+
+    response = TestClient(A.app).post("/api/auth/login", json={
+        "email": "missing@example.test",
+        "password": "not-the-password",
+    })
+
+    assert response.status_code == 401
+    assert response.json()["error"] == "Invalid email or password."
+    assert verified["hash"] == A.DUMMY_PASSWORD_HASH
+
+
+def test_forwarded_ip_rejected_from_untrusted_sender(monkeypatch):
+    class R:
+        headers = {"x-forwarded-for": "203.0.113.10"}
+        client = type("C", (), {"host": "198.51.100.20"})()
+
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    monkeypatch.delenv("TRUSTED_PROXY_IPS", raising=False)
+    monkeypatch.delenv("TRUST_PROXY_IPS", raising=False)
+    monkeypatch.delenv("FORWARDED_ALLOW_IPS", raising=False)
+    assert A.request_audit_context(R())[0] == "198.51.100.20"
+
+
+def test_forwarded_ip_accepted_from_configured_trusted_proxy(monkeypatch):
+    class R:
+        headers = {"x-forwarded-for": "203.0.113.10"}
+        client = type("C", (), {"host": "127.0.0.1"})()
+
+    monkeypatch.setenv("TRUST_PROXY", "1")
+    monkeypatch.setenv("TRUSTED_PROXY_IPS", "127.0.0.1")
+    assert A.request_audit_context(R())[0] == "203.0.113.10"

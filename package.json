@@ -1,0 +1,9 @@
+{
+  "name": "unicare-local",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "docker compose -f compose.yaml up --build --pull always -d",
+    "stop": "docker compose -f compose.yaml down"
+  }
+}
