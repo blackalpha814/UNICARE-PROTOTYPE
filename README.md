@@ -130,17 +130,3 @@ routes, and important code sections, see
 [`docs/FILES_EXPLAINED.md`](docs/FILES_EXPLAINED.md). The higher-level system
 overview is in [`docs/ARCHITECTURE.md`](docs/ARCHITURE.md).
 
-## Prototype limitations and publishing notes
-
-- Password reset sends one-time links to `UNICARE_RECOVERY_EMAIL` through the
-  configured SMTP server. For Gmail, create an App Password and set it as
-  `UNICARE_SMTP_PASSWORD` in the local `.env`; do not commit that secret.
-- The 60-account limit applies to total registered accounts.
-- Local Compose defaults are for development. Configure strong secrets and a
-  trusted HTTPS deployment before exposing the app beyond a local machine.
-- Password reset responses do not disclose reset tokens. Configure
-  `UNICARE_PUBLIC_URL` to the app's HTTPS URL when deploying beyond localhost.
-- Do not commit `.env`, credentials, MFA keys, database dumps, or real personal
-  information. Review all files being staged before publishing the repository.
-- No `LICENSE` file is currently included. Add a license if you intend to grant
-  others permission to reuse or redistribute this project.
