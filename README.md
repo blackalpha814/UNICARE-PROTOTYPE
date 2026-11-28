@@ -125,8 +125,4 @@ compose.yaml             App plus Docker-managed MariaDB
 compose.xampp.yaml       App connected to host XAMPP MySQL/MariaDB
 ```
 
-For a guided explanation of the landing page, frontend rendering flow, backend
-routes, and important code sections, see
-[`docs/FILES_EXPLAINED.md`](docs/FILES_EXPLAINED.md). The higher-level system
-overview is in [`docs/ARCHITECTURE.md`](docs/ARCHITURE.md).
 
